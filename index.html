@@ -1,0 +1,104 @@
+// Flutter Learn X App - Full Firebase-free version // Features included: // - Notes selling via UPI + WhatsApp // - Answer writing with subject selection, diagram upload // - GPT + Gemini + LanguageTool API integration (placeholders for API keys) // - Local SQLite storage for answer history // - Fully Firebase-free, assets/manual uploads
+
+import 'dart:convert'; import 'dart:io'; import 'package:flutter/material.dart'; import 'package:http/http.dart' as http; import 'package:image_picker/image_picker.dart'; import 'package:path_provider/path_provider.dart'; import 'package:path/path.dart'; import 'package:sqflite/sqflite.dart'; import 'package:url_launcher/url_launcher.dart';
+
+void main() { runApp(LearnXApp()); }
+
+class LearnXApp extends StatelessWidget { @override Widget build(BuildContext context) { return MaterialApp( title: 'Learn X', theme: ThemeData(primarySwatch: Colors.blue), home: HomeScreen(), ); } }
+
+class HomeScreen extends StatelessWidget { @override Widget build(BuildContext context) { return Scaffold( appBar: AppBar(title: Text('Learn X')), body: Center( child: Column( mainAxisAlignment: MainAxisAlignment.center, children: [ ElevatedButton( child: Text('Buy Notes'), onPressed: () { Navigator.push(context, MaterialPageRoute(builder: () => NotesScreen())); }, ), ElevatedButton( child: Text('Answer Writing'), onPressed: () { Navigator.push(context, MaterialPageRoute(builder: () => AnswerScreen())); }, ), ElevatedButton( child: Text('Answer History'), onPressed: () { Navigator.push(context, MaterialPageRoute(builder: (_) => HistoryScreen())); }, ), ], ), ), ); } }
+
+class NotesScreen extends StatelessWidget { final String whatsappNumber = '91xxxxxxxxxx';
+
+_launchWhatsApp(String noteName) async { String url = 'https://wa.me/$whatsappNumber?text=I+have+paid+for+$noteName+notes'; if (await canLaunch(url)) { await launch(url); } else { throw 'Could not launch WhatsApp'; } }
+
+@override Widget build(BuildContext context) { List<Map<String, dynamic>> notes = [ {'name': 'UPSC History', 'price': '100'}, {'name': 'BPSC Polity', 'price': '80'}, ];
+
+return Scaffold(
+  appBar: AppBar(title: Text('Buy Notes')),
+  body: ListView.builder(
+    itemCount: notes.length,
+    itemBuilder: (context, index) {
+      return Card(
+        child: ListTile(
+          title: Text(notes[index]['name']),
+          subtitle: Text('Price: ₹${notes[index]['price']}'),
+          trailing: ElevatedButton(
+            child: Text('Pay via WhatsApp'),
+            onPressed: () => _launchWhatsApp(notes[index]['name']),
+          ),
+        ),
+      );
+    },
+  ),
+);
+
+} }
+
+class AnswerScreen extends StatefulWidget { @override _AnswerScreenState createState() => _AnswerScreenState(); }
+
+class _AnswerScreenState extends State<AnswerScreen> { final TextEditingController _controller = TextEditingController(); String selectedSubject = ''; String feedback = ''; File? diagramImage; final picker = ImagePicker();
+
+Map<String, String> subjectPrompts = { 'History': 'Evaluate answer for UPSC History paper. Score 0-10. Friendly feedback. Do not mention AI.', 'Polity': 'Evaluate answer for BPSC/UPSC Polity. Check facts, structure. Friendly feedback.', 'Geography': 'Evaluate Geography answer. Score, clarity, improvement suggestions. Friendly teacher tone.', };
+
+Future<void> pickImage() async { final pickedFile = await picker.pickImage(source: ImageSource.camera); if (pickedFile != null) { Directory appDir = await getApplicationDocumentsDirectory(); String path = join(appDir.path, basename(pickedFile.path)); File(pickedFile.path).copySync(path); setState(() { diagramImage = File(path); }); } }
+
+Future<String> getGPTFeedback(String subject, String answer) async { final apiKey = 'YOUR_GPT_API_KEY'; final prompt = subjectPrompts[subject]!;
+
+final response = await http.post(
+  Uri.parse('https://api.openai.com/v1/responses'),
+  headers: {'Authorization': 'Bearer $apiKey','Content-Type': 'application/json'},
+  body: jsonEncode({'model': 'gpt-5', 'input': '$prompt\nAnswer: $answer'}),
+);
+
+final data = jsonDecode(response.body);
+return data['output_text'] ?? 'No feedback received';
+
+}
+
+Future<String> getGeminiFeedback(String answer) async { final apiKey = 'YOUR_GEMINI_API_KEY'; final response = await http.post( Uri.parse('https://genai.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent'), headers: {'Authorization': 'Bearer $apiKey','Content-Type': 'application/json'}, body: jsonEncode({'contents': 'Evaluate this answer: $answer'}), );
+
+final data = jsonDecode(response.body);
+return data['text'] ?? 'No feedback received';
+
+}
+
+Future<String> checkGrammar(String text) async { final apiKey = 'YOUR_LANGUAGETOOL_API_KEY'; final response = await http.post( Uri.parse('https://api.languagetoolplus.com/v2/check'), headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: {'text': text,'language': 'en-US','apiKey': apiKey}, );
+
+final data = jsonDecode(response.body);
+String feedback = '';
+for (var match in data['matches']) { feedback += '${match['message']} (offset: ${match['offset']})\n'; }
+return feedback.isEmpty ? 'No grammar issues found.' : feedback;
+
+}
+
+_submitAnswer() async { if (selectedSubject.isEmpty) { ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Please select a subject'))); return; } String answer = _controller.text.trim(); if (answer.isEmpty) return;
+
+String gptFeedback = await getGPTFeedback(selectedSubject, answer);
+String geminiFeedback = await getGeminiFeedback(answer);
+String grammarFeedback = await checkGrammar(answer);
+
+String combinedFeedback = 'GPT: $gptFeedback\nGemini: $geminiFeedback\nGrammar: $grammarFeedback';
+
+await DatabaseHelper.instance.insertAnswer({
+  'subject': selectedSubject,'answer': answer,'feedback': combinedFeedback,'diagram_path': diagramImage?.path ?? '',
+  'timestamp': DateTime.now().toString(),
+});
+
+setState(() { feedback = combinedFeedback; _controller.clear(); diagramImage = null; });
+
+}
+
+@override Widget build(BuildContext context) { return Scaffold( appBar: AppBar(title: Text('Answer Writing')), body: SingleChildScrollView( padding: EdgeInsets.all(16), child: Column( children: [ DropdownButton<String>( hint: Text('Select Subject'), value: selectedSubject.isEmpty ? null : selectedSubject, items: subjectPrompts.keys.map((e) => DropdownMenuItem(value: e, child: Text(e))).toList(), onChanged: (val) { setState(() { selectedSubject = val!; }); }, ), SizedBox(height: 10), TextField(controller: _controller,maxLines: 6,decoration: InputDecoration(border: OutlineInputBorder(),hintText: 'Type your answer here')), SizedBox(height: 10), ElevatedButton(onPressed: pickImage, child: Text(diagramImage == null ? 'Upload Diagram/Flowchart' : 'Change Diagram')), SizedBox(height: 10), ElevatedButton(onPressed: _submitAnswer, child: Text('Submit for Feedback')), SizedBox(height: 20), Text(feedback), if (diagramImage != null) Image.file(diagramImage!, height: 200), ], ), ), ); } }
+
+class HistoryScreen extends StatefulWidget { @override _HistoryScreenState createState() => _HistoryScreenState(); }
+
+class _HistoryScreenState extends State<HistoryScreen> { List<Map<String,dynamic>> answers = []; _loadHistory() async { answers = await DatabaseHelper.instance.getAllAnswers(); setState(() {}); } @override void initState() { super.initState(); _loadHistory(); } @override Widget build(BuildContext context) { return Scaffold(appBar: AppBar(title: Text('Answer History')), body: ListView.builder( itemCount: answers.length, itemBuilder: (context,index){ var item = answers[index]; return Card(child: ListTile(title: Text('${item['subject']} - ${item['timestamp'].split(' ')[0]}'),subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start,children: [Text(item['feedback']),if(item['diagram_path'] != '') Image.file(File(item['diagram_path']),height:100)],),),); }, ), ); } }
+
+class DatabaseHelper { static final DatabaseHelper instance = DatabaseHelper._init(); static Database? _database; DatabaseHelper._init();
+
+Future<Database> get database async { if (_database != null) return _database!; _database = await _initDB('answers.db'); return _database!; }
+
+Future<Database> _initDB(String filePath) async { final dbPath = await getDatabasesPath(); final path = join(dbPath,filePath); return await openDatabase(path,version:1,onCreate:_createDB); }
+
+Future _createDB(Database db,int version) async { await db.execute('''CREATE TABLE answers (
